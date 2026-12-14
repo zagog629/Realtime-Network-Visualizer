@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """ARP discovery: the Device model, OUI vendor lookup, and arp_sweep().
 
-This module is unchanged from the original one-shot scanner other than
-living inside the `netviz` package now. `watcher.py` wraps `arp_sweep()`
-in a loop; no discovery logic was touched to build that.
+`watcher.py` wraps `arp_sweep()` in a loop. The vendor list is loaded once
+per process (`default_resolver()`), not once per sweep.
 """
 from __future__ import annotations
 
 import csv
+import functools
 import ipaddress
 import socket
 import time
@@ -80,6 +80,17 @@ class OUIResolver:
             pass
         return ""
 
+
+@functools.cache
+def default_resolver() -> OUIResolver:
+    """The process-wide resolver, built on first use.
+
+    Reading the IEEE CSV means parsing tens of thousands of rows, so it's done
+    once and kept rather than on every sweep. A list refreshed with
+    `update-oui` is picked up the next time the process starts.
+    """
+    return OUIResolver()
+
 # --------------------------------------------------------------------------
 # Discovery
 # --------------------------------------------------------------------------
@@ -112,8 +123,17 @@ def resolve_hostname(ip: str) -> str:
         return ""
 
 
-def arp_sweep(network, iface=None, timeout: float = 2.0, retries: int = 2) -> list[Device]:
-    """Broadcast an ARP who-has for every address in `network`; return responders."""
+def arp_sweep(
+    network,
+    iface=None,
+    timeout: float = 2.0,
+    retries: int = 2,
+    oui: OUIResolver | None = None,
+) -> list[Device]:
+    """Broadcast an ARP who-has for every address in `network`; return responders.
+
+    Vendors come from `oui` if given, otherwise from the shared resolver.
+    """
     packet = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=str(network))
     answered, _ = srp(packet, iface=iface, timeout=timeout, retry=retries, inter=0.002, verbose=False)
 
@@ -128,7 +148,8 @@ def arp_sweep(network, iface=None, timeout: float = 2.0, retries: int = 2) -> li
 
     devices = sorted(found.values(), key=lambda d: ipaddress.ip_address(d.ip))
 
-    oui = OUIResolver()
+    if oui is None:
+        oui = default_resolver()
     with ThreadPoolExecutor(max_workers=32) as pool:
         for dev, name in zip(devices, pool.map(resolve_hostname, [d.ip for d in devices])):
             dev.hostname = name

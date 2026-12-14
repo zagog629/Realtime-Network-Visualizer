@@ -99,7 +99,7 @@ def fake_sweep(monkeypatch):
     monkeypatch.setattr(arpsweep, "get_if_addr", lambda iface: "192.168.1.50")
     monkeypatch.setattr(arpsweep, "get_if_hwaddr", lambda iface: "B8:27:EB:00:00:99")
     monkeypatch.setattr(arpsweep, "resolve_hostname", lambda ip: f"host-{ip.split('.')[-1]}")
-    monkeypatch.setattr(arpsweep, "OUIResolver", FakeOUI)
+    monkeypatch.setattr(arpsweep, "default_resolver", FakeOUI)
 
 
 def test_sweep_sorts_numerically_and_includes_self(fake_sweep):
@@ -118,6 +118,42 @@ def test_sweep_fills_in_mac_hostname_vendor(fake_sweep):
 def test_sweep_skips_self_when_outside_target(fake_sweep):
     devices = arpsweep.arp_sweep(ipaddress.ip_network("10.9.9.0/24"))
     assert "192.168.1.50" not in [d.ip for d in devices]
+
+
+def test_sweep_uses_a_resolver_passed_in(fake_sweep):
+    class Other:
+        def lookup(self, mac):
+            return "Other Vendor"
+
+    devices = arpsweep.arp_sweep(ipaddress.ip_network("192.168.1.0/24"), oui=Other())
+    assert {d.vendor for d in devices} == {"Other Vendor"}
+
+
+def test_vendor_list_is_read_once_not_on_every_sweep(monkeypatch, oui_csv):
+    # The real (cached) default_resolver this time; count how often the CSV
+    # gets parsed across several sweeps.
+    loads = []
+
+    class CountingResolver(arpsweep.OUIResolver):
+        def __init__(self, path=oui_csv):
+            loads.append(path)
+            super().__init__(path)
+
+    monkeypatch.setattr(arpsweep, "srp", lambda *a, **k: ([], []))
+    monkeypatch.setattr(arpsweep, "get_if_addr", lambda iface: "192.168.1.50")
+    monkeypatch.setattr(arpsweep, "get_if_hwaddr", lambda iface: "B8:27:EB:00:00:99")
+    monkeypatch.setattr(arpsweep, "resolve_hostname", lambda ip: "")
+    monkeypatch.setattr(arpsweep, "OUIResolver", CountingResolver)
+    arpsweep.default_resolver.cache_clear()
+    try:
+        network = ipaddress.ip_network("192.168.1.0/24")
+        for _ in range(3):
+            devices = arpsweep.arp_sweep(network)
+    finally:
+        arpsweep.default_resolver.cache_clear()  # don't leak the fake into other tests
+
+    assert len(loads) == 1
+    assert devices[0].vendor == "Raspberry Pi Foundation"  # B8:27:EB, from oui_csv
 
 # --------------------------------------------------------------------------
 # Output
