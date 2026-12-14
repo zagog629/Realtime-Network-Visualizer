@@ -43,6 +43,7 @@ Everything runs through `cli.py` in the repo root.
 sudo .venv/bin/python cli.py serve                    # live watcher + API
 sudo .venv/bin/python cli.py serve --interval 15      # sweep every 15s (default 20)
 sudo .venv/bin/python cli.py serve -t 192.168.1.0/24  # a specific range
+sudo .venv/bin/python cli.py serve --leave-after 2    # report "left" after 2 missed sweeps (default 3)
 sudo .venv/bin/python cli.py sweep                    # one-shot scan, prints a table
 sudo .venv/bin/python cli.py sweep --json             # ...or JSON
 python3 cli.py update-oui                             # refresh the vendor list
@@ -61,7 +62,8 @@ Only scan networks you own or have permission to test.
 ## How the watcher works
 
 - `arp_sweep()` blocks (Scapy's `srp()`), so each sweep runs in a worker thread via `loop.run_in_executor` and the event loop stays free to serve requests.
-- After each sweep, the new `{mac: Device}` snapshot is compared to the previous one: a new MAC is `joined`, a missing MAC is `left`, and a MAC whose IP, hostname, or vendor changed is `updated` (for example after a DHCP lease change).
+- After each sweep, the new `{mac: Device}` snapshot is compared to the previous one: a new MAC is `joined`, and a MAC whose IP, hostname, or vendor changed is `updated` (for example after a DHCP lease change).
+- A MAC is only `left` once it has missed 3 sweeps in a row (`--leave-after`). ARP replies get dropped, especially by sleeping phones, so a single missed reply no longer produces a `left` followed by a `joined`. Until then the device stays online, and when it is marked offline its `last_seen` is the last sweep it actually answered. The trade-off is that departures are reported a couple of intervals late.
 - Events are written to SQLite and sent to every connected WebSocket client.
 - On startup the watcher loads the devices last known to be online from the database as its baseline, so a restart doesn't announce every device as newly joined.
 - If a reverse-DNS lookup comes back empty on one sweep, the previously known hostname is kept rather than blanked.
@@ -105,7 +107,6 @@ cd backend && pytest
 
 ## Known limitations
 
-- **Missed replies cause flapping:** ARP replies can be dropped (sleeping phones especially). The diff is a plain snapshot comparison, so one missed reply produces a `left` event followed by a `joined` on the next sweep. Raising `--retries` helps; requiring a device to be missing for several sweeps before announcing `left` would be a sensible next step.
 - **Vendor coverage:** the downloaded IEEE `oui.csv` only covers 24-bit (MA-L) assignments. Some vendors hold 28- or 36-bit blocks that live in separate IEEE registries, so a few devices will show no vendor.
 - **Randomized MACs:** phones and modern operating systems often use private, locally administered MAC addresses. No vendor can be derived from these, so they're labeled `(randomized MAC)`. A device that rotates its MAC will show up as a different device.
 - **Hostnames:** reverse DNS is used, and many home routers don't publish names for their clients, so the hostname column is often empty.

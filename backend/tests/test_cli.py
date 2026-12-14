@@ -57,9 +57,22 @@ def test_sweep_still_refuses_without_force(swept, capsys):
 # --------------------------------------------------------------------------
 
 def test_serve_passes_options_through(served):
-    cli.main(["serve", "-t", "192.168.1.0/24", "-i", "eth0", "--interval", "15"])
+    cli.main(["serve", "-t", "192.168.1.0/24", "-i", "eth0", "--leave-after", "2", "--interval", "15"])
 
     kwargs = served[0]
     assert kwargs["network"] == ipaddress.ip_network("192.168.1.0/24")
     assert kwargs["iface"] == "eth0"
+    assert kwargs["leave_after"] == 2
     assert kwargs["interval"] == 15.0
+
+
+def test_serve_defaults_to_three_missed_sweeps(served):
+    cli.main(["serve", "-t", "192.168.1.0/24"])
+    assert served[0]["leave_after"] == 3
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_leave_after_must_be_positive(served, value):
+    with pytest.raises(SystemExit):
+        cli.main(["serve", "-t", "192.168.1.0/24", "--leave-after", value])
+    assert served == []

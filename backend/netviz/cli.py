@@ -15,6 +15,13 @@ from .server import run_server
 MAX_ADDRESSES = 65536
 
 
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
 def _add_target_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-t", "--target", help="CIDR to scan (default: your subnet)")
     parser.add_argument("-i", "--iface", help="network interface (default: Scapy's default)")
@@ -75,6 +82,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             interval=args.interval,
             timeout=args.timeout,
             retries=args.retries,
+            leave_after=args.leave_after,
             host=args.host,
             port=args.port,
             db_path=args.db,
@@ -105,6 +113,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="run the live watcher and API")
     _add_target_args(serve)
     serve.add_argument("--interval", type=float, default=20.0, help="seconds between sweeps (default: 20; 15-30 is plenty for a LAN)")
+    serve.add_argument(
+        "--leave-after", type=_positive_int, default=3, metavar="N",
+        help="report a device as left only after N missed sweeps in a row (default: 3)",
+    )
     serve.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
     serve.add_argument("--port", type=int, default=8000, help="bind port (default: 8000)")
     serve.add_argument("--db", default="netviz.db", help="SQLite file for device history (default: netviz.db)")

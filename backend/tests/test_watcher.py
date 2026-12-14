@@ -1,6 +1,8 @@
 import asyncio
 import ipaddress
 
+import pytest
+
 from netviz.arpsweep import Device
 from netviz.events import JOINED, LEFT
 from netviz.store import DeviceStore
@@ -52,7 +54,9 @@ def test_diff_across_two_sweeps_produces_left_and_joined(tmp_path):
         [_dev("192.168.1.1", stay), _dev("192.168.1.2", leave)],
         [_dev("192.168.1.1", stay), _dev("192.168.1.3", join)],
     ])
-    watcher = make_watcher(tmp_path, sweep_fn)
+    # leave_after=1: report a departure on the first miss, to test the diff
+    # path on its own. The debounce has its own tests below.
+    watcher = make_watcher(tmp_path, sweep_fn, leave_after=1)
 
     first = watcher._sweep_once()
     second = watcher._sweep_once()
@@ -68,13 +72,91 @@ def test_diff_across_two_sweeps_produces_left_and_joined(tmp_path):
 def test_left_device_is_marked_offline_in_store(tmp_path):
     mac = "aa:bb:cc:00:00:01"
     sweep_fn = Sequence([[_dev("192.168.1.1", mac)], []])
-    watcher = make_watcher(tmp_path, sweep_fn)
+    watcher = make_watcher(tmp_path, sweep_fn)  # default leave_after=3
 
-    watcher._sweep_once()
-    watcher._sweep_once()
+    for _ in range(4):  # seen once, then missed 3 times
+        watcher._sweep_once()
 
     assert watcher.store.online_devices() == {}
-    assert len(watcher.store.all_devices()) == 1  # still in history
+    devices = watcher.store.all_devices()
+    assert len(devices) == 1  # still in history
+    # last_seen is the last sweep it answered, not when `left` finally fired.
+    assert devices[0].last_seen == 100.0
+
+# --------------------------------------------------------------------------
+# Flapping: a device is only `left` after missing several sweeps in a row
+# --------------------------------------------------------------------------
+
+def test_default_is_three_missed_sweeps(tmp_path):
+    assert make_watcher(tmp_path, Sequence([[]])).leave_after == 3
+
+
+def test_one_missed_reply_does_not_flap(tmp_path):
+    mac = "aa:bb:cc:00:00:01"
+    dev = _dev("192.168.1.1", mac)
+    watcher = make_watcher(tmp_path, Sequence([[dev], [], [dev]]))
+
+    watcher._sweep_once()
+    missed = watcher._sweep_once()
+    back = watcher._sweep_once()
+
+    assert missed == []  # no `left` ...
+    assert back == []    # ... so no `joined` either
+    assert mac in watcher.store.online_devices()
+    assert [e["type"] for e in watcher.store.recent_events()] == [JOINED]
+
+
+def test_left_fires_on_the_nth_consecutive_miss_and_only_once(tmp_path):
+    mac = "aa:bb:cc:00:00:01"
+    dev = _dev("192.168.1.1", mac)
+    watcher = make_watcher(tmp_path, Sequence([[dev], [], [], [], [], [dev]]), leave_after=3)
+
+    results = [watcher._sweep_once() for _ in range(6)]
+    types = [[e.type for e in r] for r in results]
+
+    assert types == [[JOINED], [], [], [LEFT], [], [JOINED]]
+
+
+def test_device_stays_online_while_it_is_merely_missing(tmp_path):
+    mac = "aa:bb:cc:00:00:01"
+    watcher = make_watcher(tmp_path, Sequence([[_dev("192.168.1.1", mac)], []]), leave_after=3)
+
+    watcher._sweep_once()
+    watcher._sweep_once()
+    watcher._sweep_once()  # missed twice: not gone yet
+
+    assert mac in watcher.store.online_devices()
+
+
+def test_miss_streak_resets_when_the_device_answers(tmp_path):
+    mac = "aa:bb:cc:00:00:01"
+    dev = _dev("192.168.1.1", mac)
+    # Two misses, back, two misses: never three in a row.
+    watcher = make_watcher(tmp_path, Sequence([[dev], [], [], [dev], [], []]), leave_after=3)
+
+    events = [e for _ in range(6) for e in watcher._sweep_once()]
+
+    assert [e.type for e in events] == [JOINED]
+
+
+def test_device_known_from_a_previous_run_is_debounced_too(tmp_path):
+    db_path = tmp_path / "netviz.db"
+    mac = "aa:bb:cc:00:00:01"
+    DeviceStore(db_path).upsert_device(_dev("192.168.1.10", mac))
+    watcher = ArpWatcher(
+        network=NETWORK, store=DeviceStore(db_path), sweep_fn=Sequence([[]]), leave_after=2,
+    )
+
+    first = watcher._sweep_once()
+    second = watcher._sweep_once()
+
+    assert first == []
+    assert [e.type for e in second] == [LEFT]
+
+
+def test_leave_after_must_be_at_least_one(tmp_path):
+    with pytest.raises(ValueError):
+        make_watcher(tmp_path, Sequence([[]]), leave_after=0)
 
 
 def test_resolver_miss_does_not_blank_a_known_hostname(tmp_path):

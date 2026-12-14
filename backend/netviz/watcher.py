@@ -36,18 +36,26 @@ class ArpWatcher:
         interval: float = 20.0,
         timeout: float = 2.0,
         retries: int = 2,
+        leave_after: int = 3,
         store: DeviceStore | None = None,
         sweep_fn: SweepFn = arp_sweep,
     ):
+        if leave_after < 1:
+            raise ValueError("leave_after must be at least 1")
         self.network = network
         self.iface = iface
         self.interval = interval
         self.timeout = timeout
         self.retries = retries
+        # How many sweeps in a row a device must miss before it's reported
+        # as `left`. ARP replies get dropped (sleeping phones especially), so
+        # 1 would turn every missed reply into a left/joined pair.
+        self.leave_after = leave_after
         self.store = store or DeviceStore()
         self._sweep_fn = sweep_fn
 
         self._last: dict[str, Device] = self.store.online_devices()
+        self._missed: dict[str, int] = {}  # mac -> consecutive sweeps missed
         self._subscribers: set[asyncio.Queue] = set()
         self._task: asyncio.Task | None = None
         self._stop_event: asyncio.Event | None = None
@@ -115,7 +123,7 @@ class ArpWatcher:
         )
         self.last_scan_at = time.time()
 
-        current: dict[str, Device] = {}
+        seen: dict[str, Device] = {}
         for dev in devices:
             prev = self._last.get(dev.mac)
             # Reverse DNS can miss on any given round (sleeping hosts, slow
@@ -123,18 +131,34 @@ class ArpWatcher:
             # because this round's lookup came back empty.
             if not dev.hostname and prev and prev.hostname:
                 dev.hostname = prev.hostname
-            current[dev.mac] = dev
+            seen[dev.mac] = dev
+
+        for mac in seen:
+            self._missed.pop(mac, None)  # answered: its miss streak is over
+
+        # A device that didn't answer is carried forward unchanged (so the
+        # diff sees nothing) until it has missed `leave_after` sweeps in a
+        # row; only then is it dropped and reported as `left`.
+        current = dict(seen)
+        for mac in self._last.keys() - seen.keys():
+            self._missed[mac] = self._missed.get(mac, 0) + 1
+            if self._missed[mac] < self.leave_after:
+                current[mac] = self._last[mac]
+            else:
+                del self._missed[mac]
 
         events = diff_snapshots(self._last, current)
 
         for event in events:
             self.store.record_event(event)
             if event.type == "left":
-                self.store.mark_offline(event.device.mac, event.timestamp)
+                # The device's own last_seen is the last sweep it answered,
+                # not now: the event fires a few sweeps after it went quiet.
+                self.store.mark_offline(event.device.mac, event.device.last_seen)
             else:
                 self.store.upsert_device(event.device, online=True)
 
-        for mac, dev in current.items():
+        for mac, dev in seen.items():
             self.store.touch_last_seen(mac, dev.last_seen)
 
         self._last = current
