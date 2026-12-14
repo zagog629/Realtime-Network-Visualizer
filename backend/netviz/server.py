@@ -1,7 +1,8 @@
 """Builds the watcher + store + app and runs it with uvicorn.
 
 Kept separate from api.py so `create_app()` stays easy to unit test without
-pulling in argument parsing, interface auto-detection, or uvicorn itself.
+pulling in argument parsing or uvicorn itself. Working out which network to
+watch (and refusing ones that are too big) happens in cli.py, before this.
 """
 from __future__ import annotations
 
@@ -9,38 +10,30 @@ import ipaddress
 import sys
 
 from .api import create_app
-from .arpsweep import conf, local_network
 from .store import DeviceStore
 from .watcher import ArpWatcher
 
 
 def build_watcher(
-    target: str | None = None,
+    network: ipaddress.IPv4Network,
     iface: str | None = None,
     interval: float = 20.0,
     timeout: float = 2.0,
     retries: int = 2,
     db_path: str = "netviz.db",
 ) -> ArpWatcher:
-    iface = iface or conf.iface
-    if target:
-        network = ipaddress.ip_network(target, strict=False)
-    else:
-        iface, network = local_network(iface)
-
-    store = DeviceStore(db_path)
     return ArpWatcher(
         network=network,
         iface=iface,
         interval=interval,
         timeout=timeout,
         retries=retries,
-        store=store,
+        store=DeviceStore(db_path),
     )
 
 
 def run_server(
-    target: str | None = None,
+    network: ipaddress.IPv4Network,
     iface: str | None = None,
     interval: float = 20.0,
     timeout: float = 2.0,
@@ -51,7 +44,7 @@ def run_server(
 ) -> None:
     import uvicorn
 
-    watcher = build_watcher(target, iface, interval, timeout, retries, db_path)
+    watcher = build_watcher(network, iface, interval, timeout, retries, db_path)
     app = create_app(watcher)
 
     print(f"Watching {watcher.network} on {watcher.iface}, every {interval:.0f}s", file=sys.stderr)

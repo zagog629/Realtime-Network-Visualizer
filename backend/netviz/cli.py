@@ -9,25 +9,40 @@ import sys
 from .arpsweep import OUI_CACHE, arp_sweep, conf, local_network, print_table, update_oui
 from .server import run_server
 
+# Bigger than a /16 needs --force, for `sweep` and `serve` alike: `serve`
+# re-sweeps the whole range every interval, so a typo like 10.0.0.0/8
+# (16 million addresses) is even worse there than in a one-shot sweep.
+MAX_ADDRESSES = 65536
+
 
 def _add_target_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-t", "--target", help="CIDR to scan (default: your subnet)")
     parser.add_argument("-i", "--iface", help="network interface (default: Scapy's default)")
     parser.add_argument("--timeout", type=float, default=2.0, help="seconds to wait per round")
     parser.add_argument("--retries", type=int, default=2, help="extra rounds for unanswered hosts")
+    parser.add_argument("--force", action="store_true", help="allow scanning larger than a /16")
 
 
-def cmd_sweep(args: argparse.Namespace) -> int:
-    """One-shot ARP sweep: the original `arpsweep.py` behavior."""
+def _resolve_target(args: argparse.Namespace) -> tuple[object, ipaddress.IPv4Network] | None:
+    """(iface, network) to scan, or None (after saying why) if it's too big."""
     iface = args.iface or conf.iface
     if args.target:
         network = ipaddress.ip_network(args.target, strict=False)
     else:
         iface, network = local_network(iface)
 
-    if network.num_addresses > 65536 and not args.force:
+    if network.num_addresses > MAX_ADDRESSES and not args.force:
         print(f"Refusing to sweep {network} ({network.num_addresses} addresses); use --force.", file=sys.stderr)
+        return None
+    return iface, network
+
+
+def cmd_sweep(args: argparse.Namespace) -> int:
+    """One-shot ARP sweep: the original `arpsweep.py` behavior."""
+    resolved = _resolve_target(args)
+    if resolved is None:
         return 2
+    iface, network = resolved
 
     if not OUI_CACHE.exists():
         print("Tip: run 'netviz update-oui' for a complete vendor database.", file=sys.stderr)
@@ -48,10 +63,15 @@ def cmd_sweep(args: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     """Live watcher + FastAPI backend, all in one process."""
+    resolved = _resolve_target(args)
+    if resolved is None:
+        return 2
+    iface, network = resolved
+
     try:
         run_server(
-            target=args.target,
-            iface=args.iface,
+            network=network,
+            iface=iface,
             interval=args.interval,
             timeout=args.timeout,
             retries=args.retries,
@@ -80,7 +100,6 @@ def build_parser() -> argparse.ArgumentParser:
     sweep = sub.add_parser("sweep", help="one-shot ARP sweep (table or JSON, then exit)")
     _add_target_args(sweep)
     sweep.add_argument("--json", action="store_true", help="print JSON instead of a table")
-    sweep.add_argument("--force", action="store_true", help="allow scanning larger than a /16")
     sweep.set_defaults(func=cmd_sweep)
 
     serve = sub.add_parser("serve", help="run the live watcher and API")

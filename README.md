@@ -50,6 +50,8 @@ python3 cli.py update-oui                             # refresh the vendor list
 
 `serve` prints the API and WebSocket addresses (default <http://127.0.0.1:8000/api/devices> and `ws://127.0.0.1:8000/ws`). Device history goes in `netviz.db` in the directory you run from; change it with `--db`. `python arpsweep.py` from earlier versions is now `python cli.py sweep`.
 
+Both `sweep` and `serve` refuse a network bigger than a /16 (65,536 addresses) unless you pass `--force`; this applies to an auto-detected subnet too.
+
 ### Why `sudo`?
 
 Sending ARP requests means crafting raw Ethernet frames, which needs elevated privileges (root on Linux/macOS, an Administrator terminal on Windows). Plain `sudo python3` uses the system Python and won't see the packages in your virtual environment, so point `sudo` at the venv's interpreter as shown above. `update-oui` doesn't need `sudo`.
