@@ -86,7 +86,11 @@ WebSocket event message:
 
 `type` is `joined`, `left`, or `updated`. `changes` is only populated for `updated`. For `left`, `device` is the last known record.
 
-The server binds to `127.0.0.1` by default. There is no authentication, so if you pass `--host 0.0.0.0` anyone who can reach the port can see your device list.
+### Cross-origin access
+
+The API is meant to be used from the same address it's served on, so it sends no CORS headers: a page on another website can't read `/api/*` responses in the browser. Browsers don't apply that rule to WebSockets, so `/ws` checks the handshake's `Origin` header itself and refuses (HTTP 403) any origin that isn't the server's own host. Connections with no `Origin` header (scripts, command-line tools) are allowed, since browsers always send one.
+
+This only limits what *websites* can do in your browser. The server binds to `127.0.0.1` by default and there is no authentication, so if you pass `--host 0.0.0.0` anyone who can reach the port can still read your device list with `curl` or any other client.
 
 ## Tests
 

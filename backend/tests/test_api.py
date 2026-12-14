@@ -1,6 +1,8 @@
 import ipaddress
 
+import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from netviz.api import create_app
 from netviz.arpsweep import Device
@@ -144,6 +146,69 @@ def test_websocket_pushes_joined_event_from_a_later_sweep(tmp_path):
     assert event["type"] == "joined"
     assert event["device"]["ip"] == "192.168.1.30"
     assert event["device"]["mac"] == "cc:cc:cc:00:00:03"
+
+# --------------------------------------------------------------------------
+# Cross-origin access: other websites must not be able to read the device list
+# --------------------------------------------------------------------------
+
+def test_rest_api_grants_no_cross_origin_access(tmp_path):
+    """No CORS headers means a browser won't let another site read the response."""
+    app, _watcher, _store = make_app(tmp_path, Sequence([[]]))
+
+    with TestClient(app) as client:
+        for path in ("/api/devices", "/api/events"):
+            resp = client.get(path, headers={"Origin": "https://evil.example"})
+            assert "access-control-allow-origin" not in resp.headers
+        preflight = client.options(
+            "/api/devices",
+            headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"},
+        )
+        assert "access-control-allow-origin" not in preflight.headers
+
+
+@pytest.mark.parametrize("origin", [
+    "https://evil.example",
+    "http://testserver.evil.example",  # our host name as a prefix of theirs
+    "http://testserver:9999",          # same host, different port
+    "ws://testserver",                 # not a page origin
+    "null",                            # sandboxed iframe / file:// page
+])
+def test_websocket_rejects_foreign_origins(tmp_path, origin):
+    app, watcher, store = make_app(tmp_path, Sequence([[]]))
+    store.upsert_device(_dev("192.168.1.10", "aa:bb:cc:00:00:01"))
+
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            with client.websocket_connect("/ws", headers={"Origin": origin}) as ws:
+                ws.receive_json()
+
+    assert excinfo.value.code == 1008
+    assert len(watcher._subscribers) == 0
+
+
+@pytest.mark.parametrize("origin", ["http://testserver", "HTTP://TestServer"])
+def test_websocket_accepts_its_own_origin(tmp_path, origin):
+    # TestClient sends `Host: testserver`, so this is the same-origin case.
+    app, _watcher, store = make_app(tmp_path, Sequence([[]]))
+    store.upsert_device(_dev("192.168.1.10", "aa:bb:cc:00:00:01"))
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws", headers={"Origin": origin}) as ws:
+            first = ws.receive_json()
+
+    assert first["type"] == "snapshot"
+    assert [d["ip"] for d in first["devices"]] == ["192.168.1.10"]
+
+
+def test_websocket_accepts_clients_without_an_origin(tmp_path):
+    # Browsers always send Origin on a WebSocket handshake; scripts and CLI
+    # tools usually don't, and they could fake it anyway.
+    app, _watcher, _store = make_app(tmp_path, Sequence([[]]))
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            assert ws.receive_json()["type"] == "snapshot"
+
 
 # --------------------------------------------------------------------------
 
