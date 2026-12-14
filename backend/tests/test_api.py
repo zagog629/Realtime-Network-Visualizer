@@ -210,6 +210,12 @@ def test_websocket_accepts_clients_without_an_origin(tmp_path):
             assert ws.receive_json()["type"] == "snapshot"
 
 
+def test_no_frontend_is_served(tmp_path):
+    app, _watcher, _store = make_app(tmp_path, Sequence([[]]))
+
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 404
+
 # --------------------------------------------------------------------------
 
 def _wait_until(condition, timeout=2.0, interval=0.02):
