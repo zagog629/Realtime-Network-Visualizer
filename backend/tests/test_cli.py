@@ -76,3 +76,20 @@ def test_leave_after_must_be_positive(served, value):
     with pytest.raises(SystemExit):
         cli.main(["serve", "-t", "192.168.1.0/24", "--leave-after", value])
     assert served == []
+
+# --------------------------------------------------------------------------
+# The update-oui tip points at a command that exists
+# --------------------------------------------------------------------------
+
+def test_missing_oui_tip_names_the_real_command(swept, capsys):
+    assert cli.main(["sweep", "-t", "192.168.1.0/24"]) == 0
+
+    err = capsys.readouterr().err
+    assert "python3 cli.py update-oui" in err
+    assert "netviz update-oui" not in err
+
+
+def test_help_shows_the_real_program_name(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    assert capsys.readouterr().out.startswith("usage: cli.py")

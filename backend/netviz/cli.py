@@ -1,4 +1,4 @@
-"""The `netviz` command: sweep once, or serve the live watcher + API."""
+"""The command behind the root cli.py: sweep once, or serve the live watcher + API."""
 from __future__ import annotations
 
 import argparse
@@ -52,7 +52,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     iface, network = resolved
 
     if not OUI_CACHE.exists():
-        print("Tip: run 'netviz update-oui' for a complete vendor database.", file=sys.stderr)
+        print("Tip: run 'python3 cli.py update-oui' for a complete vendor database.", file=sys.stderr)
     print(f"Sweeping {network} on {iface} ...", file=sys.stderr)
 
     try:
@@ -102,7 +102,8 @@ def cmd_update_oui(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="netviz", description="Realtime Network Visualizer")
+    # prog matches how it's actually run, so --help shows a real command.
+    parser = argparse.ArgumentParser(prog="cli.py", description="Realtime Network Visualizer")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sweep = sub.add_parser("sweep", help="one-shot ARP sweep (table or JSON, then exit)")
