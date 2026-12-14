@@ -1,3 +1,8 @@
+"""Diffing two device snapshots into joined / left / updated events.
+
+This is pure and has no I/O, so it's tested without touching Scapy, asyncio,
+or SQLite at all: build two `{mac: Device}` dicts and check what comes out.
+"""
 from __future__ import annotations
 
 import time
@@ -6,7 +11,7 @@ from dataclasses import dataclass, field
 from .arpsweep import Device
 
 # Fields worth announcing as an "updated" event when they change between
-# sweeps. `last_seen` deliberately isn't one of these. it changes on every
+# sweeps. `last_seen` deliberately isn't one of these — it changes on every
 # sweep a device responds to, and that's not something anyone watching the
 # feed needs to hear about.
 WATCHED_FIELDS = ("ip", "hostname", "vendor")

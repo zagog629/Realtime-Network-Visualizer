@@ -1,3 +1,17 @@
+"""SQLite persistence for device state and event history.
+
+Two tables:
+- `devices`: one row per MAC ever seen, with its last known IP/hostname/
+  vendor, when it was first and last seen, and whether it's currently online.
+  This is what survives a restart: the watcher reloads the online rows as
+  its starting snapshot so a restart doesn't look like every device joining
+  at once.
+- `events`: an append-only log of every joined/left/updated event, so
+  "device history" means more than just current state.
+
+All calls here are synchronous, blocking sqlite3 — same as arp_sweep()
+itself, they're meant to be run off the asyncio event loop (see watcher.py).
+"""
 from __future__ import annotations
 
 import json
@@ -45,9 +59,7 @@ class DeviceStore:
         conn.row_factory = sqlite3.Row
         return conn
 
-    # --------------------------------------------------------------------------
-    # Writes
-    # --------------------------------------------------------------------------
+    # -- writes ------------------------------------------------------------
 
     def upsert_device(self, device: Device, online: bool = True) -> None:
         """Insert or update a device's current record."""
@@ -101,9 +113,7 @@ class DeviceStore:
                 ),
             )
 
-    # --------------------------------------------------------------------------
-    # Reads
-    # --------------------------------------------------------------------------
+    # -- reads ---------------------------------------------------------------
 
     def all_devices(self, online_only: bool = False) -> list[Device]:
         query = "SELECT * FROM devices"

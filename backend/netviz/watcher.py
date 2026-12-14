@@ -1,3 +1,14 @@
+"""The live watcher: arp_sweep() on a loop, diffed by MAC into events.
+
+No new discovery logic lives here — arp_sweep() and Device are untouched
+imports from arpsweep.py. This module just re-scans on an interval, keeps
+the last snapshot around, and turns each new snapshot into joined/left/
+updated events via diff_snapshots(), which get persisted and broadcast.
+
+Scapy's srp() is a blocking call, so each sweep runs in the default
+executor (a thread pool) via `loop.run_in_executor`, keeping the asyncio
+event loop free to serve HTTP/WebSocket requests while a sweep is in flight.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -43,9 +54,7 @@ class ArpWatcher:
         self.last_error: str | None = None
         self.last_scan_at: float | None = None
 
-    # --------------------------------------------------------------------------
-    # Lifecycle
-    # --------------------------------------------------------------------------
+    # -- lifecycle -----------------------------------------------------------
 
     async def start(self) -> None:
         if self._task is not None:
@@ -68,9 +77,7 @@ class ArpWatcher:
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    # --------------------------------------------------------------------------
-    # Subscriptions (one asyncio.Queue per connected websocket)
-    # --------------------------------------------------------------------------
+    # -- subscriptions (one asyncio.Queue per connected websocket) ---------
 
     def subscribe(self) -> asyncio.Queue:
         queue: asyncio.Queue = asyncio.Queue(maxsize=200)
@@ -80,9 +87,7 @@ class ArpWatcher:
     def unsubscribe(self, queue: asyncio.Queue) -> None:
         self._subscribers.discard(queue)
 
-    # --------------------------------------------------------------------------
-    # Loop
-    # --------------------------------------------------------------------------
+    # -- the loop --------------------------------------------------------
 
     async def _run(self) -> None:
         loop = asyncio.get_running_loop()
