@@ -1,3 +1,7 @@
+import sqlite3
+
+import pytest
+
 from netviz.arpsweep import Device
 from netviz.events import JOINED, LEFT, DeviceEvent
 from netviz.store import DeviceStore
@@ -64,6 +68,51 @@ def test_record_event_and_recent_events(tmp_path):
     assert len(events) == 2
     assert events[0]["type"] == LEFT  # newest first
     assert events[1]["type"] == JOINED
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Every sqlite3 connection opened during the test, in order."""
+    conns = []
+    real_connect = sqlite3.connect
+
+    def tracking_connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        conns.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", tracking_connect)
+    return conns
+
+
+def test_every_connection_is_closed(tmp_path, opened):
+    store = DeviceStore(tmp_path / "netviz.db")
+    dev = _dev("192.168.1.10", "aa:bb:cc:00:00:01")
+    store.upsert_device(dev)
+    store.touch_last_seen(dev.mac, 200.0)
+    store.record_event(DeviceEvent(JOINED, dev))
+    store.mark_offline(dev.mac, 300.0)
+    store.all_devices()
+    store.online_devices()
+    store.recent_events()
+
+    assert len(opened) == 8
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
+
+
+def test_failed_write_is_rolled_back_and_closed(tmp_path, opened):
+    store = DeviceStore(tmp_path / "netviz.db")
+
+    with pytest.raises(sqlite3.IntegrityError):
+        with store._connect() as conn:
+            conn.execute("INSERT INTO events (ts, type, mac, ip) VALUES (1, 'joined', 'm', '1.2.3.4')")
+            conn.execute("INSERT INTO devices (mac, ip, first_seen, last_seen) VALUES ('m', NULL, 1, 1)")
+
+    assert store.recent_events() == []  # first insert rolled back with the second
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[1].execute("SELECT 1")  # [0] was DeviceStore.__init__
 
 
 def test_history_survives_reopening_the_same_file(tmp_path):

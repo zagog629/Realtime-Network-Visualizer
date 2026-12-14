@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from .arpsweep import Device
@@ -54,10 +56,20 @@ class DeviceStore:
         with self._connect() as conn:
             conn.executescript(SCHEMA)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """One connection per unit of work: committed (or rolled back) and closed.
+
+        `with conn:` on its own only ends the transaction; the connection
+        stays open until garbage collection, so close it explicitly.
+        """
         conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     # -- writes ------------------------------------------------------------
 
