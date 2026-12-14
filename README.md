@@ -1,8 +1,24 @@
 # Realtime Network Visualizer
 
-A tool for discovering and, eventually, visualizing the devices on your local network in real time. The discovery layer is working today: `arpsweep.py` broadcasts an ARP request across your subnet with [Scapy](https://scapy.net/) and reports the IP address, MAC address, hostname (via reverse DNS) and hardware vendor (looked up from the MAC's OUI prefix) of every device that answers. The `Device` dataclass and `arp_sweep()` function are designed to be imported, so a live topology view can build on them.
+Discovers the devices on your local network and streams changes live. A background watcher re-runs an ARP sweep every few seconds with [Scapy](https://scapy.net/), diffs each result against the last one by MAC address, and pushes `joined`, `left`, and `updated` events to clients over a WebSocket. Device history is kept in SQLite, so it survives a restart.
 
-**Status:** early development. Discovery and tests are done; the live web UI is next.
+**Status:** the discovery layer, live watcher, SQLite store, and FastAPI backend are working. The web UI is in progress and not part of the repo yet.
+
+## Layout
+
+```
+cli.py                  run everything from here
+backend/
+  netviz/
+    arpsweep.py         Device, OUI lookup, arp_sweep() (the discovery layer)
+    events.py           DeviceEvent + diff_snapshots() (pure, no I/O)
+    store.py            SQLite: current devices + append-only event log
+    watcher.py          ArpWatcher: the scan loop, runs sweeps via run_in_executor
+    api.py              FastAPI app: /api/devices, /api/events, /ws
+    server.py           wires watcher + store + app together and runs uvicorn
+    cli.py              argparse commands behind the root cli.py
+  tests/
+```
 
 ## Setup
 
@@ -14,52 +30,79 @@ cd Realtime-Network-Visualizer
 
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r backend/requirements.txt
 
-python3 arpsweep.py --update-oui   # one-time: download the IEEE vendor list
+python3 cli.py update-oui   # one-time: download the IEEE vendor list
 ```
 
 ## Usage
 
+Everything runs through `cli.py` in the repo root.
+
 ```bash
-sudo .venv/bin/python arpsweep.py                    # auto-detect your subnet
-sudo .venv/bin/python arpsweep.py -t 192.168.1.0/24  # scan a specific range
-sudo .venv/bin/python arpsweep.py --json             # machine-readable output
+sudo .venv/bin/python cli.py serve                    # live watcher + API
+sudo .venv/bin/python cli.py serve --interval 15      # sweep every 15s (default 20)
+sudo .venv/bin/python cli.py serve -t 192.168.1.0/24  # a specific range
+sudo .venv/bin/python cli.py sweep                    # one-shot scan, prints a table
+sudo .venv/bin/python cli.py sweep --json             # ...or JSON
+python3 cli.py update-oui                             # refresh the vendor list
 ```
 
-Example output (illustrative):
-
-```
-IP             MAC                HOSTNAME     VENDOR
--------------  -----------------  -----------  ----------------------------
-192.168.1.1    28:6f:b9:aa:bb:cc  router.lan   Nokia Shanghai Bell Co. Ltd.
-192.168.1.23   b8:27:eb:12:34:56  -            Raspberry Pi Foundation
-192.168.1.41   da:a1:19:00:00:01  -            (randomized MAC)
-
-3 device(s) found
-```
+`serve` prints the API and WebSocket addresses (default <http://127.0.0.1:8000/api/devices> and `ws://127.0.0.1:8000/ws`). Device history goes in `netviz.db` in the directory you run from; change it with `--db`. `python arpsweep.py` from earlier versions is now `python cli.py sweep`.
 
 ### Why `sudo`?
 
-Sending ARP requests means crafting raw Ethernet frames, which needs elevated privileges (root on Linux/macOS, an Administrator terminal on Windows). Plain `sudo python3` uses the system Python and won't see the packages in your virtual environment, so point `sudo` at the venv's interpreter as shown above. The `--update-oui` step doesn't need `sudo`.
+Sending ARP requests means crafting raw Ethernet frames, which needs elevated privileges (root on Linux/macOS, an Administrator terminal on Windows). Plain `sudo python3` uses the system Python and won't see the packages in your virtual environment, so point `sudo` at the venv's interpreter as shown above. `update-oui` doesn't need `sudo`.
 
 Only scan networks you own or have permission to test.
 
+## How the watcher works
+
+- `arp_sweep()` blocks (Scapy's `srp()`), so each sweep runs in a worker thread via `loop.run_in_executor` and the event loop stays free to serve requests.
+- After each sweep, the new `{mac: Device}` snapshot is compared to the previous one: a new MAC is `joined`, a missing MAC is `left`, and a MAC whose IP, hostname, or vendor changed is `updated` (for example after a DHCP lease change).
+- Events are written to SQLite and sent to every connected WebSocket client.
+- On startup the watcher loads the devices last known to be online from the database as its baseline, so a restart doesn't announce every device as newly joined.
+- If a reverse-DNS lookup comes back empty on one sweep, the previously known hostname is kept rather than blanked.
+- If a sweep raises, the error is recorded (visible as `last_error`) and the loop keeps going.
+
+## API
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/devices` | Full snapshot: `devices`, `network`, `interval`, `last_scan_at`, `last_error`. Includes devices that have left (their `last_seen` shows when). |
+| `GET /api/events?limit=100` | Recent event history, newest first. |
+| `WS /ws` | On connect, one `snapshot` message (same fields as `/api/devices`), then one message per event. |
+
+WebSocket event message:
+
+```json
+{
+  "type": "updated",
+  "timestamp": 1790540000.5,
+  "device": {"ip": "192.168.1.77", "mac": "aa:bb:cc:00:00:10", "hostname": "", "vendor": "", "last_seen": 1790540000.5},
+  "changes": {"ip": {"old": "192.168.1.10", "new": "192.168.1.77"}}
+}
+```
+
+`type` is `joined`, `left`, or `updated`. `changes` is only populated for `updated`. For `left`, `device` is the last known record.
+
+The server binds to `127.0.0.1` by default. There is no authentication, so if you pass `--host 0.0.0.0` anyone who can reach the port can see your device list.
+
 ## Tests
 
-The tests mock Scapy's network calls, so they need neither root nor a network.
+The tests mock the network layer (a fake sweep function stands in for `srp()`), so they need neither root nor a network.
 
 ```bash
-pip install -r requirements-dev.txt
-pytest
+pip install -r backend/requirements-dev.txt
+cd backend && pytest
 ```
 
 ## Known limitations
 
+- **Missed replies cause flapping:** ARP replies can be dropped (sleeping phones especially). The diff is a plain snapshot comparison, so one missed reply produces a `left` event followed by a `joined` on the next sweep. Raising `--retries` helps; requiring a device to be missing for several sweeps before announcing `left` would be a sensible next step.
 - **Vendor coverage:** the downloaded IEEE `oui.csv` only covers 24-bit (MA-L) assignments. Some vendors hold 28- or 36-bit blocks that live in separate IEEE registries, so a few devices will show no vendor.
-- **Randomized MACs:** phones and modern operating systems often use private, locally administered MAC addresses. No vendor can be derived from these, so they're labeled `(randomized MAC)`.
+- **Randomized MACs:** phones and modern operating systems often use private, locally administered MAC addresses. No vendor can be derived from these, so they're labeled `(randomized MAC)`. A device that rotates its MAC will show up as a different device.
 - **Hostnames:** reverse DNS is used, and many home routers don't publish names for their clients, so the hostname column is often empty.
-- **Missed replies:** ARP replies can be dropped (sleeping phones especially), so a single sweep may miss devices that are actually online.
 - **WSL2:** with the default NAT networking, a sweep only sees WSL's virtual subnet. Use [mirrored networking](https://learn.microsoft.com/windows/wsl/networking) or run natively on Windows to scan your real LAN.
 - **IPv4 only:** ARP is IPv4-specific; IPv6 devices are found through Neighbor Discovery, which isn't implemented.
 

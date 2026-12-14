@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
+"""ARP discovery: the Device model, OUI vendor lookup, and arp_sweep().
+
+This module is unchanged from the original one-shot scanner other than
+living inside the `netviz` package now. `watcher.py` wraps `arp_sweep()`
+in a loop; no discovery logic was touched to build that.
+"""
 from __future__ import annotations
 
-import argparse
 import csv
 import ipaddress
-import json
 import socket
-import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -86,7 +89,7 @@ def local_network(iface=None) -> tuple[object, ipaddress.IPv4Network]:
     iface = iface or conf.iface
     ip = get_if_addr(iface)
     own = ipaddress.ip_address(ip)
- 
+
     candidates = []
     for route in conf.route.routes:
         net, msk, gw, r_iface = route[:4]
@@ -95,7 +98,7 @@ def local_network(iface=None) -> tuple[object, ipaddress.IPv4Network]:
         network = ipaddress.ip_network(f"{ltoa(net)}/{bin(msk).count('1')}", strict=False)
         if own in network:
             candidates.append(network)
- 
+
     if candidates:
         return iface, max(candidates, key=lambda n: n.prefixlen)  # most specific wins
     return iface, ipaddress.ip_network(f"{ip}/24", strict=False)  # best-effort fallback
@@ -133,63 +136,16 @@ def arp_sweep(network, iface=None, timeout: float = 2.0, retries: int = 2) -> li
     return devices
 
 # --------------------------------------------------------------------------
-# Output / CLI
+# Table output (used by the `sweep` CLI command)
 # --------------------------------------------------------------------------
 
 def print_table(devices: list[Device]) -> None:
     headers = ("IP", "MAC", "HOSTNAME", "VENDOR")
     rows = [(d.ip, d.mac, d.hostname or "-", d.vendor or "-") for d in devices]
-    widths = [max(len(cell) for cell in col) for col in zip(headers, *rows)]
+    widths = [max(len(cell) for cell in col) for col in zip(headers, *rows)] if rows else [len(h) for h in headers]
     line = "  ".join("{:<%d}" % w for w in widths)
     print(line.format(*headers))
     print(line.format(*("-" * w for w in widths)))
     for row in rows:
         print(line.format(*row))
     print(f"\n{len(devices)} device(s) found")
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description="ARP sweep with vendor lookup")
-    ap.add_argument("-t", "--target", help="CIDR to scan (default: your subnet)")
-    ap.add_argument("-i", "--iface", help="network interface (default: Scapy's default)")
-    ap.add_argument("--timeout", type=float, default=2.0, help="seconds to wait per round")
-    ap.add_argument("--retries", type=int, default=2, help="extra rounds for unanswered hosts")
-    ap.add_argument("--json", action="store_true", help="print JSON instead of a table")
-    ap.add_argument("--force", action="store_true", help="allow scanning larger than a /16")
-    ap.add_argument("--update-oui", action="store_true", help="download the IEEE OUI list and exit")
-    args = ap.parse_args()
-
-    if args.update_oui:
-        update_oui()
-        print(f"OUI list saved to {OUI_CACHE}")
-        return 0
-
-    iface = args.iface or conf.iface
-    if args.target:
-        network = ipaddress.ip_network(args.target, strict=False)
-    else:
-        iface, network = local_network(iface)
-
-    if network.num_addresses > 65536 and not args.force:
-        print(f"Refusing to sweep {network} ({network.num_addresses} addresses); use --force.", file=sys.stderr)
-        return 2
-
-    if not OUI_CACHE.exists():
-        print("Tip: run with --update-oui for a complete vendor database.", file=sys.stderr)
-    print(f"Sweeping {network} on {iface} ...", file=sys.stderr)
-
-    try:
-        devices = arp_sweep(network, iface=iface, timeout=args.timeout, retries=args.retries)
-    except PermissionError:
-        print("Raw sockets need elevated privileges: run with sudo (or as Administrator).", file=sys.stderr)
-        return 1
-
-    if args.json:
-        print(json.dumps([d.to_dict() for d in devices], indent=2))
-    else:
-        print_table(devices)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
